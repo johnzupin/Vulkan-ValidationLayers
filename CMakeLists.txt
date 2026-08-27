@@ -125,27 +125,70 @@ find_package(SPIRV-Headers CONFIG QUIET)
 find_package(SPIRV-Tools-opt CONFIG QUIET)
 
 # Workaround AppleClang using the wrong headers when there are headers in /usr/local/include
-if (CMAKE_CXX_COMPILER_ID STREQUAL AppleClang AND TARGET Vulkan::Headers AND TARGET Vulkan::LayerSettings
-    AND SPIRV-Headers::SPIRV-Headers AND SPIRV-Tools-opt AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
-    get_target_property(vulkan_headers_aliased Vulkan::Headers ALIASED_TARGET)
-    if (NOT vulkan_headers_aliased)
-        set_target_properties(Vulkan::Headers PROPERTIES SYSTEM OFF)
+#
+# AppleClang injects /usr/local/include into the header search path after the -I directories
+# but before the -isystem ones. Our dependencies arrive as -isystem (imported targets are
+# SYSTEM by default), so an unrelated Vulkan SDK installed under /usr/local/include shadows
+# them and we compile generated code against mismatched headers. Clearing SYSTEM demotes
+# these targets to -I, which restores the intended precedence.
+#
+# The include directory is often carried by a transitive target rather than the one we link
+# against (SPIRV-Tools-opt gets its includes from SPIRV-Tools-static, for example), so walk
+# the whole link closure of each root instead of naming targets individually.
+#
+# Only imported targets are touched: add_subdirectory users build these from source and own
+# the SYSTEM decision for their own targets.
+function(vvl_no_system_includes)
+    if (NOT CMAKE_CXX_COMPILER_ID STREQUAL AppleClang)
+        return()
     endif()
-    get_target_property(vulkan_utilities_aliased Vulkan::LayerSettings ALIASED_TARGET)
-    if (NOT vulkan_utilities_aliased)
-        set_target_properties(Vulkan::LayerSettings PROPERTIES SYSTEM OFF)
-        set_target_properties(Vulkan::SafeStruct PROPERTIES SYSTEM OFF)
-        set_target_properties(Vulkan::UtilityHeaders PROPERTIES SYSTEM OFF)
+    # Setting SYSTEM on an imported target requires CMake 3.25.
+    if (CMAKE_VERSION VERSION_LESS 3.25)
+        return()
     endif()
-    get_target_property(spirv_headers_aliased SPIRV-Headers::SPIRV-Headers ALIASED_TARGET)
-    if (NOT spirv_headers_aliased)
-        set_target_properties(SPIRV-Headers::SPIRV-Headers PROPERTIES SYSTEM OFF)
-    endif()
-    get_target_property(spirv_tools_opt_aliased SPIRV-Tools-opt  ALIASED_TARGET)
-    if (NOT spirv_tools_opt_aliased)
-        set_target_properties(SPIRV-Tools-opt  PROPERTIES SYSTEM OFF)
-    endif()
-endif()
+
+    set(pending ${ARGN})
+    set(visited "")
+    while(pending)
+        list(POP_FRONT pending target)
+        if (target IN_LIST visited)
+            continue()
+        endif()
+        list(APPEND visited ${target})
+
+        # INTERFACE_LINK_LIBRARIES also holds generator expressions and raw linker flags;
+        # neither names a target, so both fall out here.
+        if (NOT TARGET ${target})
+            continue()
+        endif()
+
+        # ALIAS targets reject set_target_properties, so follow them to the real target.
+        get_target_property(aliased ${target} ALIASED_TARGET)
+        if (aliased)
+            list(APPEND pending ${aliased})
+            continue()
+        endif()
+
+        get_target_property(imported ${target} IMPORTED)
+        if (imported)
+            set_target_properties(${target} PROPERTIES SYSTEM OFF)
+        endif()
+
+        get_target_property(deps ${target} INTERFACE_LINK_LIBRARIES)
+        if (deps)
+            list(APPEND pending ${deps})
+        endif()
+    endwhile()
+endfunction()
+
+vvl_no_system_includes(
+    Vulkan::Headers
+    Vulkan::LayerSettings
+    Vulkan::SafeStruct
+    Vulkan::UtilityHeaders
+    SPIRV-Headers::SPIRV-Headers
+    SPIRV-Tools-opt
+)
 
 # NOTE: Our custom code generation target isn't desirable for system package managers or add_subdirectory users.
 # So this target needs to be off by default to avoid obtuse build errors or patches.

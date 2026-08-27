@@ -78,6 +78,16 @@ find_package(GTest CONFIG)
 find_package(glslang CONFIG)
 find_package(SPIRV-Tools CONFIG)
 
+# See vvl_no_system_includes() in the top-level CMakeLists.txt. These packages are found here
+# rather than at the top level, so they need their own call.
+vvl_no_system_includes(
+    glslang::SPIRV
+    SPIRV-Tools-static
+    SPIRV-Headers::SPIRV-Headers
+    GTest::gtest
+    GTest::gtest_main
+)
+
 if(${CMAKE_CXX_COMPILER_ID} MATCHES "(GNU|Clang)")
     target_compile_options(vk_test_framework PUBLIC
         -Wno-sign-compare
